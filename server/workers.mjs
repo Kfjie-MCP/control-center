@@ -27,7 +27,9 @@ export class WorkerPool{
  discard(binding){this.stop(binding.id);const home=this.layout.workspace(binding);const clean=()=>rmSync(home,{recursive:true,force:true});const pending=this.creating.get(binding.id);if(pending)pending.finally(clean).catch(()=>{});else clean();}
  stopForAccount(id){for(const [key,w]of this.workers)if(w.accountIds.includes(id))this.stop(key);}
  close(){clearInterval(this.timer);for(const id of this.workers.keys())this.stop(id);}
- async get(binding){const accounts=binding.accounts.map(id=>this.store.account(binding.user_id,id,true));check(accounts.length&&accounts.every(a=>a&&a.service===binding.service),'连接账号已失效',403);
+ async get(binding){const accounts=binding.sharedSchool===true && binding.service==='xuexitong'
+   ? [{id:binding.id,service:'xuexitong',version:1,credentials:{phone:null,password:null}}]
+   : binding.accounts.map(id=>this.store.account(binding.user_id,id,true));check(accounts.length&&accounts.every(a=>a&&a.service===binding.service),'连接账号已失效',403);
   const signature=accounts.map(a=>a.id+':'+a.version).join('|');let worker=this.workers.get(binding.id);if(worker&&worker.signature!==signature){this.stop(binding.id);worker=null;}if(worker)return worker;
   if(this.creating.has(binding.id))return this.creating.get(binding.id);
   const pending=this.create(binding,accounts,signature).finally(()=>this.creating.delete(binding.id));this.creating.set(binding.id,pending);return pending;
@@ -66,7 +68,7 @@ export class WorkerPool{
    const fail=()=>{closed=true;if(worker)worker.closed=true;const error=new HttpError(502,'连接已重置，请重试');bootReject(error);for(const entry of pending.values())entry.reject(error);pending.clear();if(this.workers.get(binding.id)===worker)this.workers.delete(binding.id);};
    child.on('error',fail);child.on('exit',fail);child.stdin.on('error',fail);
    createInterface({input:child.stdout}).on('line',line=>{try{const message=JSON.parse(line);if(message.ready)bootResolve();else if(message.error)bootReject(new HttpError(502,'服务启动失败'));else{const entry=pending.get(message.id);if(entry){pending.delete(message.id);entry.resolve(message.result);}}}catch{}});
-   child.stdin.write(JSON.stringify({service:binding.service,source,accounts})+'\n');
+   child.stdin.write(JSON.stringify({service:binding.service,source,accounts,sharedSchool:binding.sharedSchool===true})+'\n');
    const timeout=setTimeout(()=>{child.kill();bootReject(new HttpError(504,'服务启动超时'));},20000);try{await boot;}finally{clearTimeout(timeout);}
    worker={call:(method,params,output)=>new Promise((resolve,reject)=>{if(closed||!child.stdin.writable)return reject(new HttpError(503,'连接已重置，请重试'));const id=++serial;pending.set(id,{resolve,reject});child.stdin.write(JSON.stringify({id,method,params,output})+'\n');}),close:()=>{fail();child.kill();}};
   }

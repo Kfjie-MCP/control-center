@@ -31,6 +31,13 @@ async def main():
         import xuexitong_mcp.server as app
         from xuexitong_mcp.client import ChaoxingClient
         creds=accounts[0]['credentials'];client=ChaoxingClient(config_dir=str(home),phone=creds['phone'],password=creds['password'])
+        if init.get('sharedSchool'):
+            # A shared connection can resume only its private session. No fallback account.
+            client._load_credentials=lambda:(None,None)
+            for cookie in list(client.session.cookies):
+                if not cookie.domain:
+                    client.session.cookies.clear(cookie.domain,cookie.path,cookie.name)
+                    client.session.cookies.set(cookie.name,cookie.value,domain='.chaoxing.com',path='/')
         app._client=lambda:client
         tools=[dump(t) for t in await app.mcp.list_tools() if t.name!='login']
     elif service=='agent-reach':
@@ -43,7 +50,11 @@ async def main():
         req=json.loads(line);rid=req['id']
         try:
             method=req['method'];params=req.get('params') or {}
-            if method=='tools/list':result={'tools':tools}
+            if method=='school/login' and service=='xuexitong' and init.get('sharedSchool'):
+                # Internal IPC only. The public MCP never exposes this operation.
+                auth=await asyncio.to_thread(client.login,params.pop('phone'),params.pop('password'))
+                result={'ok':auth.ok and bool(client.session.cookies) and pathlib.Path(client.cookie_file).is_file()}
+            elif method=='tools/list':result={'tools':tools}
             elif method=='tools/call':
                 name=params['name'];args=dict(params.get('arguments') or {})
                 if name not in [t['name'] for t in tools]:raise ValueError('Unknown tool')
@@ -51,6 +62,7 @@ async def main():
                 for key in ('dest_dir','save_dir'):
                     if key in args:args[key]=str(downloads)
                 if service=='mailbridge' and name=='mail_download_attachment':args['dest_dir']=str(downloads)
+                if init.get('sharedSchool') and name=='export_schedule_ics':args['save_dir']=str(downloads)
                 if 'out_path' in args:
                     suffix='.json' if str(args['out_path']).endswith('.json') else '.csv'
                     import uuid

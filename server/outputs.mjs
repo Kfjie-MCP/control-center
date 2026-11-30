@@ -52,6 +52,7 @@ async function copyOutput(path, target) {
 }
 
 export async function preserveWorkerOutput(layout, binding, method, params, invoke) {
+  if (binding.sharedSchool) return invoke(); // Guest exports expire with their private workspace.
   const request = outputRequest(binding, method, params);
   if (!request) return invoke();
   const downloads = layout.downloads(binding);
