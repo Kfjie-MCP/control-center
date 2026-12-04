@@ -7,7 +7,7 @@ const safeJson=value=>JSON.stringify(value).replace(/[<>&\u2028\u2029]/g,c=>'\\u
 // Otherwise Chromium applies the consent page's form-action to subsequent hops.
 export function sendAuthorizationRedirect(req,res,target){
  const url=new URL(target);
- if(!['https:','http:'].includes(url.protocol))throw new Error('Invalid callback protocol');
+ if(!/^(https?|cursor|vscode(?:-insiders)?):$/i.test(url.protocol))throw new Error('Invalid callback protocol');
  res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
  if(!req.get('accept')?.includes('text/html'))return res.redirect(302,target);
  const nonce=randomBytes(24).toString('base64'),href=escapeHtml(url.href);

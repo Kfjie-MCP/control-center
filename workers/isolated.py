@@ -1,20 +1,54 @@
 """One process per connection; credentials arrive only over stdin."""
-import asyncio, base64, contextlib, importlib, ipaddress, json, os, pathlib, socket, sys, time
+import asyncio, base64, json, pathlib, socket, sys, time
 
 protocol=sys.stdout
 sys.stdout=sys.stderr
 socket.setdefaulttimeout(45)
+
 def emit(value):
     protocol.write(json.dumps(value,ensure_ascii=False,default=str)+'\n');protocol.flush()
+
 def dump(value):
     if hasattr(value,'model_dump'):return value.model_dump(mode='json',by_alias=True,exclude_none=True)
     return value
+
+def resolve_account(accounts, requested):
+    if requested is None or str(requested).strip() == '':
+        return accounts[0]
+    needle = str(requested).strip()
+    lower = needle.lower()
+    for acc in accounts:
+        if needle in (acc['id'], acc.get('label'), acc.get('identity')):
+            return acc
+        if lower in (str(acc.get('label', '')).lower(), str(acc.get('identity', '')).lower()):
+            return acc
+    names = '、'.join(str(a.get('label') or a['id']) for a in accounts)
+    raise ValueError(f'未在此连接中找到指定账号，可用账号：{names}')
+
+def inject_multi_account_schema(tools, accounts):
+    if len(accounts) <= 1:
+        return tools
+    labels = ' / '.join(str(a.get('label') or a['id']) for a in accounts)
+    default_label = str(accounts[0].get('label') or accounts[0]['id'])
+    desc = f'选择账号（可选：{labels}；默认「{default_label}」）'
+    enriched = []
+    for t in tools:
+        schema = dict(t.get('inputSchema') or {'type': 'object'})
+        props = dict(schema.get('properties') or {})
+        props['account'] = {'type': 'string', 'description': desc}
+        schema['type'] = 'object'
+        schema['properties'] = props
+        enriched.append({**t, 'inputSchema': schema})
+    return enriched
 
 async def main():
     init=json.loads(sys.stdin.readline())
     service=init['service'];base=pathlib.Path(init['source']);home=pathlib.Path.cwd();downloads=home/'downloads';downloads.mkdir(exist_ok=True,mode=0o700)
     accounts=init['accounts']
     sys.path.insert(0,str(base))
+    xuexitong_clients = {}
+    active_xuexitong = {'client': None}
+
     if service=='mailbridge':
         sys.path.insert(0,str(base/'upstream'/'server'))
         import config
@@ -24,37 +58,33 @@ async def main():
         app.cfg=lambda:cfg
         app.reload_config=lambda:None
         app.i18n.localize_server(app.server)
-        tools=[t.spec() for t in app.server._tools.values()]
+        tools=inject_multi_account_schema([t.spec() for t in app.server._tools.values()], accounts)
     elif service=='xuexitong':
         import xuexitong_mcp.chapter_resources as resources
         resources._CACHE_DIR=downloads/'temp_cache'
         import xuexitong_mcp.server as app
         from xuexitong_mcp.client import ChaoxingClient
-        creds=accounts[0]['credentials'];client=ChaoxingClient(config_dir=str(home),phone=creds['phone'],password=creds['password'])
-        if init.get('sharedSchool'):
-            # A shared connection can resume only its private session. No fallback account.
-            client._load_credentials=lambda:(None,None)
-            for cookie in list(client.session.cookies):
-                if not cookie.domain:
-                    client.session.cookies.clear(cookie.domain,cookie.path,cookie.name)
-                    client.session.cookies.set(cookie.name,cookie.value,domain='.chaoxing.com',path='/')
-        app._client=lambda:client
-        tools=[dump(t) for t in await app.mcp.list_tools() if t.name!='login']
+        for a in accounts:
+            acc_dir = home / 'accounts' / a['id']
+            acc_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            creds = a['credentials']
+            xuexitong_clients[a['id']] = ChaoxingClient(config_dir=str(acc_dir), phone=creds['phone'], password=creds['password'])
+        active_xuexitong['client'] = xuexitong_clients[accounts[0]['id']]
+        app._client=lambda:active_xuexitong['client']
+        raw_tools=[dump(t) for t in await app.mcp.list_tools() if t.name!='login']
+        tools=inject_multi_account_schema(raw_tools, accounts)
     elif service=='agent-reach':
         import server as app
         app.CLI=str(base/'bin'/'agent-reach')
         tools=[dump(t) for t in await app.mcp.list_tools()]
     else:raise ValueError('Unsupported worker service')
     emit({'ready':True})
+
     for line in sys.stdin:
         req=json.loads(line);rid=req['id']
         try:
             method=req['method'];params=req.get('params') or {}
-            if method=='school/login' and service=='xuexitong' and init.get('sharedSchool'):
-                # Internal IPC only. The public MCP never exposes this operation.
-                auth=await asyncio.to_thread(client.login,params.pop('phone'),params.pop('password'))
-                result={'ok':auth.ok and bool(client.session.cookies) and pathlib.Path(client.cookie_file).is_file()}
-            elif method=='tools/list':result={'tools':tools}
+            if method=='tools/list':result={'tools':tools}
             elif method=='tools/call':
                 name=params['name'];args=dict(params.get('arguments') or {})
                 if name not in [t['name'] for t in tools]:raise ValueError('Unknown tool')
@@ -62,7 +92,6 @@ async def main():
                 for key in ('dest_dir','save_dir'):
                     if key in args:args[key]=str(downloads)
                 if service=='mailbridge' and name=='mail_download_attachment':args['dest_dir']=str(downloads)
-                if init.get('sharedSchool') and name=='export_schedule_ics':args['save_dir']=str(downloads)
                 if 'out_path' in args:
                     suffix='.json' if str(args['out_path']).endswith('.json') else '.csv'
                     import uuid
@@ -84,12 +113,20 @@ async def main():
                         path=pathlib.Path(attachment).resolve()
                         if downloads.resolve() not in path.parents or path.is_symlink():raise ValueError('Attachment outside this connection')
                 if service=='mailbridge':
+                    if 'account' in args:
+                        chosen = resolve_account(accounts, args.get('account'))
+                        args['account'] = chosen['id']
                     deadline=time.monotonic()+20
                     for account in cfg.accounts:
                         app.backend_for(account.name).index_deadline=deadline
                     value=await asyncio.to_thread(app.server._tools[name].handler,**args)
                     result={'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False,default=str)}],'isError':False}
                 else:
+                    if service=='xuexitong':
+                        chosen = resolve_account(accounts, args.pop('account', None))
+                        active_xuexitong['client'] = xuexitong_clients[chosen['id']]
+                    else:
+                        args.pop('account', None)
                     value=await app.mcp.call_tool(name,args)
                     if hasattr(value,'model_dump'):result=dump(value)
                     elif isinstance(value,tuple):result={'content':[dump(x) for x in value[0]],'structuredContent':value[1]}
