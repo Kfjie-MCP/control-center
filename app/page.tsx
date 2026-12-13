@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  AlertCircle, ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Eye, EyeOff,
+  AlertCircle, ArrowLeft, ArrowRight, Check, ChevronDown, Compass, Copy, Eye, EyeOff,
   Globe2, History, KeyRound, Loader2, LockKeyhole, LogOut, Moon, Network,
   Pencil, Plus, RefreshCw, ShieldCheck, Sun, Trash2, UserPlus, UsersRound,
 } from "lucide-react";
@@ -11,6 +11,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ServiceIcon } from "@/components/service-icon";
 import { ConnectionIconEditor } from "@/components/connection-icon-editor";
+import {
+  OnboardingBanner,
+  OnboardingTour,
+  type OnboardingStepId,
+} from "@/components/onboarding-guide";
 import { services, type Service } from "@/lib/services";
 import {
   api, connectionUrl, defaultGuidePlatform, emptySnapshot, formatBindingClients, platformGuideFor, platforms,
@@ -409,6 +414,15 @@ export default function Center() {
   const [provisionedMember, setProvisionedMember] = useState<ProvisionedMember | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
 
+  // Onboarding interactive walkthrough state
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourStep, setTourStep] = useState<OnboardingStepId>(1);
+  const [tourMode, setTourMode] = useState<"spotlight" | "preview">("spotlight");
+  const [onboardingHidden, setOnboardingHidden] = useState(true);
+  const [onboardingCompleted, setOnboardingCompleted] = useState(false);
+  const [tourCopiedUrl, setTourCopiedUrl] = useState(false);
+  const [tourCopiedPass, setTourCopiedPass] = useState(false);
+
   // Shared feedback state
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -429,6 +443,8 @@ export default function Center() {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedKey(key);
+      if (key === "new-url") setTourCopiedUrl(true);
+      if (key === "new-pass") setTourCopiedPass(true);
       if (copyTimer.current) clearTimeout(copyTimer.current);
       copyTimer.current = setTimeout(() => setCopiedKey(""), 1800);
     } catch {
@@ -473,6 +489,74 @@ export default function Center() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!user) {
+      setTourOpen(false);
+      setOnboardingHidden(true);
+      setOnboardingCompleted(false);
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(`mcp-center-onboarding-v1:${user.username}`);
+      setOnboardingHidden(saved === "dismissed" || saved === "completed");
+      setOnboardingCompleted(saved === "completed");
+    } catch {
+      setOnboardingHidden(false);
+      setOnboardingCompleted(false);
+    }
+  }, [user]);
+
+  const persistOnboarding = (status: "dismissed" | "completed") => {
+    setOnboardingHidden(true);
+    if (status === "completed") setOnboardingCompleted(true);
+    if (!user) return;
+    try {
+      localStorage.setItem(`mcp-center-onboarding-v1:${user.username}`, status);
+    } catch { /* Optional storage */ }
+  };
+
+  const openOnboarding = (step: OnboardingStepId = 1, mode: "spotlight" | "preview" = "spotlight") => {
+    if (busy) return;
+    setError("");
+    setTourMode(mode);
+    setTourStep(step);
+    if (mode === "spotlight") {
+      if (step === 1 && stage.kind !== "home") {
+        setDetailsOpen(false);
+        setCreatedDelivery(null);
+        setInlineSecret(null);
+        setConnSubMode("view");
+        setStage({ kind: "home" });
+      } else if (step === 2 && !(stage.kind === "connect" && stage.serviceId === "xuexitong" && !createdDelivery)) {
+        openXuexitongConnectForm();
+      }
+    }
+    setTourOpen(true);
+  };
+
+  const openOnboardingFromHeader = () => {
+    if (busy) return;
+    if (tourOpen) {
+      setTourOpen(false);
+      return;
+    }
+    if (stage.kind === "connect" && createdDelivery?.binding.service === "xuexitong") {
+      openOnboarding(3, "spotlight");
+    } else if (stage.kind === "connect" && stage.serviceId === "xuexitong" && !createdDelivery) {
+      openOnboarding(2, "spotlight");
+    } else {
+      openOnboarding(1, "spotlight");
+    }
+  };
+
+  const closeOnboarding = (markCompleted = false) => {
+    setTourOpen(false);
+    if (markCompleted) {
+      persistOnboarding("completed");
+      notify("新人引导已完成，随时可在顶部「新人引导」重新打开");
+    }
+  };
+
   const switchTheme = () => {
     const next = document.documentElement.dataset.theme !== "dark";
     setDark(next);
@@ -498,8 +582,7 @@ export default function Center() {
     }
   };
 
-  const goHome = () => {
-    if (busy) return;
+  const resetTransientStage = () => {
     setError("");
     setDetailsOpen(false);
     setCreatedDelivery(null);
@@ -508,7 +591,37 @@ export default function Center() {
     setConnSubMode("view");
     setConfirmDeleteAccountId(null);
     setConfirmDeleteUserId(null);
+  };
+
+  const navigateHomeKeepingTour = () => {
+    if (busy) return;
+    resetTransientStage();
     setStage({ kind: "home" });
+  };
+
+  const goHome = () => {
+    if (busy) return;
+    resetTransientStage();
+    if (tourOpen && tourMode === "spotlight" && tourStep === 2) {
+      setTourStep(1);
+    } else if (tourOpen) {
+      setTourOpen(false);
+    }
+    setStage({ kind: "home" });
+  };
+
+  const openXuexitongConnectForm = () => {
+    const svc = getService("xuexitong");
+    setError("");
+    setCreatedDelivery(null);
+    setSecretVisible(false);
+    setDraftIcon(null);
+    setMailProvider("qq");
+    const available = data.accounts.filter(a => a.service === svc.id);
+    setChosenAccounts(available.length ? [available[0].id] : []);
+    setInlineNewAccount(available.length === 0);
+    setConnectLabel(svc.name);
+    setStage({ kind: "connect", serviceId: svc.id });
   };
 
   const startConnect = (service: Service, preselected?: Account) => {
@@ -524,6 +637,13 @@ export default function Center() {
     setInlineNewAccount(needsInline);
     setConnectLabel(service.name);
     setStage({ kind: "connect", serviceId: service.id, preselectedAccountId: preselected?.id });
+    if (tourOpen && tourMode === "spotlight") {
+      if (service.id === "xuexitong" && tourStep === 1) {
+        setTourStep(2);
+      } else if (service.id !== "xuexitong") {
+        setTourOpen(false);
+      }
+    }
   };
 
   const openConnectionCard = (binding: Binding) => {
@@ -628,10 +748,16 @@ export default function Center() {
 
       await refresh();
       setSecretVisible(false);
+      setTourCopiedUrl(false);
+      setTourCopiedPass(false);
       setCreatedDelivery({
         binding: result.binding,
         password: result.password,
       });
+      if (tourOpen && service.id === "xuexitong") {
+        setTourMode("spotlight");
+        setTourStep(3);
+      }
     });
   };
 
@@ -703,6 +829,7 @@ export default function Center() {
                 type="button"
                 onClick={() => {
                   setError("");
+                  setTourOpen(false);
                   setConfirmDeleteAccountId(null);
                   setStage(stage.kind === "accounts" ? { kind: "home" } : { kind: "accounts" });
                 }}
@@ -722,7 +849,11 @@ export default function Center() {
               {user.admin && (
                 <button
                   type="button"
-                  onClick={() => (stage.kind === "users" ? goHome() : openUsersCard())}
+                  onClick={() => {
+                    setTourOpen(false);
+                    if (stage.kind === "users") goHome();
+                    else openUsersCard();
+                  }}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors ${
                     stage.kind === "users"
                       ? "bg-primary text-primary-foreground font-medium"
@@ -738,6 +869,7 @@ export default function Center() {
                 type="button"
                 onClick={() => {
                   setError("");
+                  setTourOpen(false);
                   setStage(stage.kind === "history" ? { kind: "home" } : { kind: "history" });
                 }}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors ${
@@ -749,6 +881,24 @@ export default function Center() {
               >
                 <History className="size-3.5" />
                 <span className="hidden sm:inline">记录</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={openOnboardingFromHeader}
+                className={`relative inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors ${
+                  tourOpen
+                    ? "bg-[var(--service)] text-white font-medium"
+                    : "text-muted-foreground hover:bg-muted/80 hover:text-foreground"
+                }`}
+                aria-label="新人引导"
+              >
+                <Compass className="size-3.5" />
+                <span className="hidden sm:inline">新人引导</span>
+                <span className="sm:hidden">引导</span>
+                {!onboardingCompleted && activeBindings.length === 0 && !tourOpen && (
+                  <span className="size-1.5 rounded-full bg-[var(--service)]" aria-hidden="true" />
+                )}
               </button>
             </>
           )}
@@ -777,6 +927,7 @@ export default function Center() {
                   onClick={e => {
                     e.currentTarget.closest("details")?.removeAttribute("open");
                     setError("");
+                    setTourOpen(false);
                     setStage({ kind: "password" });
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-muted"
@@ -978,6 +1129,18 @@ export default function Center() {
         ) : stage.kind === "home" ? (
           /* 2. Authenticated Main Stage */
           <div className="card-enter mx-auto w-full max-w-[760px] space-y-9 py-4">
+            {activeBindings.length === 0 && !onboardingHidden && (
+              <OnboardingBanner
+                accounts={data.accounts}
+                activeBindings={activeBindings}
+                onStartTour={(step, mode) => openOnboarding(step, mode)}
+                onDismiss={() => {
+                  persistOnboarding("dismissed");
+                  notify("已收起新人引导，随时可从顶部「新人引导」重新打开");
+                }}
+              />
+            )}
+
             {activeBindings.length > 0 && (
               <section aria-labelledby="active-connections-heading" className="space-y-3.5">
                 <div className="flex items-center justify-between px-1">
@@ -1129,6 +1292,7 @@ export default function Center() {
                     <button
                       key={svc.id}
                       type="button"
+                      data-tour={`service-${svc.id}`}
                       onClick={() => startConnect(svc)}
                       className="stage-card stage-card-interactive group flex flex-col justify-between p-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                     >
@@ -1186,7 +1350,10 @@ export default function Center() {
                 </div>
 
                 <div className="focus-stack card-enter">
-                  <div className="focus-card overflow-hidden">
+                  <div
+                    data-tour={!createdDelivery ? "connect-form-card" : undefined}
+                    className="focus-card overflow-hidden"
+                  >
                     <div className="flex items-center justify-between gap-3 border-b bg-muted/45 px-6 py-4 sm:px-8">
                       <div className="flex min-w-0 items-center gap-3">
                         {createdDelivery ? (
@@ -1229,59 +1396,61 @@ export default function Center() {
                         </div>
 
                         <div className="space-y-4">
-                          <div className="space-y-1.5">
-                            <Label className="text-xs font-medium">通用 MCP 服务地址</Label>
-                            <div className="flex gap-2">
-                              <Input
-                                readOnly
-                                value={connectionUrl(createdDelivery.binding, origin)}
-                                onFocus={e => e.currentTarget.select()}
-                                className="h-10 rounded-lg bg-muted/45 font-mono text-xs"
-                              />
-                              <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => void copyText("new-url", connectionUrl(createdDelivery.binding, origin))}
-                                className="h-10 shrink-0 gap-1.5 rounded-lg px-3.5 text-xs"
-                              >
-                                {copiedKey === "new-url" ? <><Check className="size-3.5 text-[var(--ok)]" />已复制</> : <><Copy className="size-3.5" />复制</>}
-                              </Button>
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5 rounded-xl border border-border bg-muted/35 p-4">
-                            <div className="flex items-center justify-between">
-                              <Label className="flex items-center gap-1.5 text-xs font-semibold">
-                                <KeyRound className="size-3.5 text-[var(--service)]" />
-                                一次性连接密码
-                              </Label>
-                              <span className="text-[11px] text-muted-foreground">关闭后无法再次查看原值</span>
-                            </div>
-                            <div className="mt-2 flex gap-2">
-                              <div className="relative flex-1">
+                          <div data-tour="delivery-credentials" className="space-y-4 rounded-xl">
+                            <div className="space-y-1.5">
+                              <Label className="text-xs font-medium">通用 MCP 服务地址</Label>
+                              <div className="flex gap-2">
                                 <Input
                                   readOnly
-                                  type={secretVisible ? "text" : "password"}
-                                  value={createdDelivery.password}
+                                  value={connectionUrl(createdDelivery.binding, origin)}
                                   onFocus={e => e.currentTarget.select()}
-                                  className="h-10 rounded-lg bg-card pr-10 font-mono text-xs"
+                                  className="h-10 rounded-lg bg-muted/45 font-mono text-xs"
                                 />
-                                <button
+                                <Button
                                   type="button"
-                                  onClick={() => setSecretVisible(!secretVisible)}
-                                  aria-label={secretVisible ? "隐藏密码" : "显示密码"}
-                                  className="absolute right-2 top-2 rounded-md p-1 text-muted-foreground hover:text-foreground"
+                                  variant="outline"
+                                  onClick={() => void copyText("new-url", connectionUrl(createdDelivery.binding, origin))}
+                                  className="h-10 shrink-0 gap-1.5 rounded-lg px-3.5 text-xs"
                                 >
-                                  {secretVisible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                                </button>
+                                  {copiedKey === "new-url" ? <><Check className="size-3.5 text-[var(--ok)]" />已复制</> : <><Copy className="size-3.5" />复制</>}
+                                </Button>
                               </div>
-                              <Button
-                                type="button"
-                                onClick={() => void copyText("new-pass", createdDelivery.password)}
-                                className="auth-action h-10 shrink-0 gap-1.5 rounded-lg px-4 text-xs"
-                              >
-                                {copiedKey === "new-pass" ? <><Check className="size-3.5" />已复制</> : <><Copy className="size-3.5" />复制密码</>}
-                              </Button>
+                            </div>
+
+                            <div className="space-y-1.5 rounded-xl border border-border bg-muted/35 p-4">
+                              <div className="flex items-center justify-between">
+                                <Label className="flex items-center gap-1.5 text-xs font-semibold">
+                                  <KeyRound className="size-3.5 text-[var(--service)]" />
+                                  一次性连接密码
+                                </Label>
+                                <span className="text-[11px] text-muted-foreground">关闭后无法再次查看原值</span>
+                              </div>
+                              <div className="mt-2 flex gap-2">
+                                <div className="relative flex-1">
+                                  <Input
+                                    readOnly
+                                    type={secretVisible ? "text" : "password"}
+                                    value={createdDelivery.password}
+                                    onFocus={e => e.currentTarget.select()}
+                                    className="h-10 rounded-lg bg-card pr-10 font-mono text-xs"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setSecretVisible(!secretVisible)}
+                                    aria-label={secretVisible ? "隐藏密码" : "显示密码"}
+                                    className="absolute right-2 top-2 rounded-md p-1 text-muted-foreground hover:text-foreground"
+                                  >
+                                    {secretVisible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                                  </button>
+                                </div>
+                                <Button
+                                  type="button"
+                                  onClick={() => void copyText("new-pass", createdDelivery.password)}
+                                  className="auth-action h-10 shrink-0 gap-1.5 rounded-lg px-4 text-xs"
+                                >
+                                  {copiedKey === "new-pass" ? <><Check className="size-3.5" />已复制</> : <><Copy className="size-3.5" />复制密码</>}
+                                </Button>
+                              </div>
                             </div>
                           </div>
 
@@ -2126,7 +2295,10 @@ export default function Center() {
                 </div>
 
                 <div className="focus-stack card-enter">
-                  <div className="focus-card overflow-hidden">
+                  <div
+                    data-tour={!createdDelivery ? "connect-form-card" : undefined}
+                    className="focus-card overflow-hidden"
+                  >
                     <div className="flex items-center justify-between gap-3 border-b bg-muted/45 px-6 py-4 sm:px-8">
                       <div className="flex items-center gap-3">
                         <ServiceIcon service={currentSvc} />
@@ -2518,11 +2690,38 @@ export default function Center() {
         )}
       </main>
 
+      {user && (
+        <OnboardingTour
+          open={tourOpen}
+          step={tourStep}
+          mode={tourMode}
+          onModeChange={setTourMode}
+          onStepChange={setTourStep}
+          onClose={closeOnboarding}
+          stageKind={stage.kind}
+          stageServiceId={stage.kind === "connect" ? stage.serviceId : undefined}
+          hasRealDelivery={Boolean(createdDelivery && createdDelivery.binding.service === "xuexitong")}
+          realBinding={
+            createdDelivery?.binding.service === "xuexitong"
+              ? createdDelivery.binding
+              : activeBindings.find(b => b.service === "xuexitong" && !b.legacy) || null
+          }
+          xuexitongAccountCount={data.accounts.filter(a => a.service === "xuexitong").length}
+          origin={origin}
+          copiedUrl={tourCopiedUrl}
+          copiedPassword={tourCopiedPass}
+          copiedKey={copiedKey}
+          onCopy={copyText}
+          onNavigateHome={navigateHomeKeepingTour}
+          onNavigateXuexitongConnect={openXuexitongConnectForm}
+        />
+      )}
+
       {/* Subtle Floating Toast */}
       <div
         role="status"
         aria-live="polite"
-        className={`pointer-events-none fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-xs shadow-lg transition-all duration-200 ${
+        className={`pointer-events-none fixed bottom-6 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-xs shadow-lg transition-all duration-200 ${
           toast ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"
         } ${toast?.error ? "text-destructive" : "text-foreground"}`}
       >
