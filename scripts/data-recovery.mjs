@@ -1,10 +1,11 @@
 import {parseArgs} from 'node:util';
 import {listOutputs} from '../server/outputs.mjs';
-import {describeRecovery, exportRecovery, recoverySources, verifyRecovery} from '../server/recovery.mjs';
+import {describeRecovery, exportRecovery, importRecovery, recoverySources, verifyRecovery} from '../server/recovery.mjs';
 
 const usage = 'Usage: data:recovery describe|check|outputs [--env FILE] [--state-directory DIR]\n'
   + '       data:recovery export NEW_DIRECTORY --env FILE [--state-directory DIR] [--unit FILE] [--owner-receipt FILE]\n'
-  + '       data:recovery verify DIRECTORY';
+  + '       data:recovery verify DIRECTORY\n'
+  + '       data:recovery import DIRECTORY TARGET_STATE_DIR';
 
 async function main([command, ...args]) {
   if (!command || command === '--help') { console.log(usage); return; }
@@ -15,6 +16,7 @@ async function main([command, ...args]) {
   const options = {env: values.env, unit: values.unit, stateDirectory: values['state-directory'], ownerReceipt: values['owner-receipt']};
   let result;
   if (command === 'verify' && positionals.length === 1 && !Object.keys(values).length) result = await verifyRecovery(positionals[0]);
+  else if ((command === 'import' || command === 'restore') && positionals.length === 2 && !Object.keys(values).length) result = await importRecovery(positionals[0], positionals[1]);
   else if (command === 'export' && positionals.length === 1) result = await exportRecovery(positionals[0], options);
   else if (['describe', 'check'].includes(command) && !positionals.length) result = await describeRecovery(options, command === 'check');
   else if (command === 'outputs' && !positionals.length) {

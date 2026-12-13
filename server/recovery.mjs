@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
-import {createReadStream, createWriteStream} from 'node:fs';
-import {chmod, lstat, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {constants, createReadStream, createWriteStream} from 'node:fs';
+import {chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
 import {dirname, join, relative, resolve, sep} from 'node:path';
 import {backup, DatabaseSync} from 'node:sqlite';
 import {pipeline} from 'node:stream/promises';
@@ -25,7 +25,8 @@ async function readOriginal(path) {
 }
 
 export async function recoverySources(options) {
-  const environment = options.env ? await readOriginal(resolve(options.env)) : null;
+  const envResolved = options.env ? await realpath(resolve(options.env)) : null;
+  const environment = envResolved ? await readOriginal(envResolved) : null;
   const env = environment ? parseEnv(environment.toString('utf8')) : {...process.env};
   if (options.stateDirectory) env.STATE_DIRECTORY = resolve(options.stateDirectory);
   return {layout: stateLayout(env), environment};
@@ -70,7 +71,9 @@ async function databaseInventory(path, key, receipt) {
   } finally { db.close(); }
 }
 
-async function receiptContents(path) {
+async function receiptContents(rawPath) {
+  if (!rawPath) return null;
+  const path = await realpath(rawPath).catch(err => err.code === 'ENOENT' ? null : Promise.reject(err));
   if (!path) return null;
   const info = await lstat(path).catch(error => {
     if (error.code === 'ENOENT') return null;
@@ -211,4 +214,27 @@ export async function verifyRecovery(directory) {
     throw new Error('Recovered state differs from the manifest');
   }
   return {verified: true, format, version, statistics, files: members.length};
+}
+
+export async function importRecovery(directory, targetDirectory) {
+  const report = await verifyRecovery(directory);
+  const root = resolve(directory);
+  const target = resolve(targetDirectory);
+  const existing = await readdir(target).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  if (existing.length > 0) throw new Error('Target state directory must be empty before importing');
+  await mkdir(target, {recursive: true, mode: 0o700});
+  for (const member of await bundleFiles(root)) {
+    if (member === manifestName) continue;
+    let rel = member;
+    if (member === dbMember) rel = 'center.sqlite';
+    else if (member === keyMember) rel = 'encryption-key';
+    const dest = join(target, rel);
+    await mkdir(dirname(dest), {recursive: true, mode: 0o700});
+    await copyFile(join(root, member), dest, constants.COPYFILE_EXCL);
+    await chmod(dest, 0o600);
+  }
+  return {...report, imported: true, destination: target};
 }
