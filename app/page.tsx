@@ -553,7 +553,7 @@ export default function Center() {
     setTourOpen(false);
     if (markCompleted) {
       persistOnboarding("completed");
-      notify("新人引导已完成，随时可在顶部「新人引导」重新打开");
+      notify("引导已完成");
     }
   };
 
@@ -1136,7 +1136,6 @@ export default function Center() {
                 onStartTour={(step, mode) => openOnboarding(step, mode)}
                 onDismiss={() => {
                   persistOnboarding("dismissed");
-                  notify("已收起新人引导，随时可从顶部「新人引导」重新打开");
                 }}
               />
             )}
